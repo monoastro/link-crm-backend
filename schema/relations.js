@@ -10,6 +10,10 @@ export const candidatesRelations = relations(candidates, ({ one, many }) => ({
     fields: [candidates.companyId],
     references: [companies.id],
   }),
+  vacancy: one(vacancies, {
+    fields: [candidates.appliedCategory],
+    references: [vacancies.id],
+  }),
   documents: many(documents),
 }));
 

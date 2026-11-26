@@ -14,6 +14,7 @@ export async function findCandidateById(id) {
     with: {
       documents: true,
       company: true,
+      vacancy: true,
     },
   });
 }
