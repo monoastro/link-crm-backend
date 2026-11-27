@@ -8,7 +8,18 @@ import {
   buildPositionDistribution,
   countBy,
   getMonthlyTrend,
+  getVacancyPipeline,
 } from "./dashboardQueries.js";
+
+export async function getVacancyPipelineController(req, res) {
+  const item = await getVacancyPipeline(req.params.vacancyId);
+
+  res.status(StatusCodes.OK).json({
+    success: true,
+    message: "Vacancy pipeline fetched successfully",
+    item,
+  });
+}
 
 export async function getDashboardController(req, res) {
   const [overview, vacancyRows, visa, medical, flight, byCountry, monthlyTrend] =

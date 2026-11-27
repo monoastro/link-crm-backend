@@ -21,6 +21,7 @@ export const candidates = t.pgTable(
     dob: t.date("dob"),
     gender: genderEnum("gender"),
     isSelected: t.boolean("is_selected").default(false),
+    interviewStatus: t.varchar("interview_status", { length: 32 }).notNull().default("Pending"),
 
     appliedCategory: t.uuid("applied_category").references(() => vacancies.id, { onDelete: "set null" }),
     passportExpiry: t.date("passport_expiry"),
@@ -29,6 +30,7 @@ export const candidates = t.pgTable(
     offerStatus: t.varchar("offer_status", { length: 255 }),
     medicalStatus: t.varchar("medical_status", { length: 255 }),
     molStatus: t.varchar("mol_status", { length: 255 }),
+    labourStatus: t.varchar("labour_status", { length: 255 }),
     tashreehStatus: t.varchar("tashreeh_status", { length: 255 }),
     visaNumber: t.varchar("visa_number", { length: 50 }),
     visaStatus: t.varchar("visa_status", { length: 255 }),
@@ -55,4 +57,3 @@ export const candidates = t.pgTable(
     t.check("name_length_check", sql`length(trim(${table.name})) >= 2`),
   ],
 );
-

@@ -1,5 +1,5 @@
 // src/modules/candidates/candidateQueries.js
-import { sql, gte, lte, ne, and, eq, notInArray, getTableColumns } from "drizzle-orm";
+import { sql, gte, lte, ne, and, eq, inArray, notInArray, getTableColumns } from "drizzle-orm";
 import path from "path";
 import fs from "fs/promises";
 import { db } from "#/config/db.js";
@@ -7,6 +7,13 @@ import { candidates, companies, vacancies, documents, notifications } from "#/sc
 import { join, paginateAndSearch, buildWhereFromQuery } from "#/utils/queryhelper.js";
 import { STATUS_FIELD_RULES, STATUS_COLUMNS } from "./candidateStatusRules.js";
 import { publishToRole } from "../notifications/notificationHub.js";
+import {
+  isActive as activeSql,
+  isDatabank as databankSql,
+  isFlown as flownSql,
+  isPendingInterview as pendingSql,
+  stageCondition,
+} from "#/utils/candidatePipeline.js";
 
 export async function findCandidateById(id) {
   return db.query.candidates.findFirst({
@@ -184,13 +191,13 @@ function endOfDay(dateStr) {
 export async function findAllCandidates(queryParams = {}) {
   const {
     query, page, pageSize, appliedCountry, appliedCategory, companyId,
-    visaStatus, afterDate, beforeDate, isSelected,
+    visaStatus, afterDate, beforeDate, isSelected, interviewStatus, pipeline, stage, option,
   } = queryParams;
 
   const eqWhere = buildWhereFromQuery(
     candidates,
-    { appliedCountry, appliedCategory, companyId, visaStatus, isSelected },
-    ["appliedCountry", "appliedCategory", "companyId", "visaStatus", "isSelected"]
+    { appliedCountry, appliedCategory, companyId, visaStatus, isSelected, interviewStatus },
+    ["appliedCountry", "appliedCategory", "companyId", "visaStatus", "isSelected", "interviewStatus"]
   );
 
   const dateConditions = [
@@ -198,9 +205,23 @@ export async function findAllCandidates(queryParams = {}) {
     beforeDate ? lte(candidates.createdAt, endOfDay(beforeDate)) : undefined,
   ].filter(Boolean);
 
-  const where = [eqWhere, ...dateConditions].filter(Boolean).length
-    ? and(...[eqWhere, ...dateConditions].filter(Boolean))
-    : undefined;
+  // Dashboard views: active/flown/databank plus an optional department bucket.
+  // The pipeline counts come from the same definitions in utils/candidatePipeline.
+  const pipelineCondition =
+    pipeline === "flown"
+      ? flownSql
+      : pipeline === "databank"
+        ? databankSql
+        : pipeline === "pending"
+          ? pendingSql
+          : pipeline === "active"
+            ? stage && option
+              ? and(activeSql, stageCondition(stage, option))
+              : activeSql
+            : undefined;
+
+  const conditions = [eqWhere, ...dateConditions, pipelineCondition].filter(Boolean);
+  const where = conditions.length ? and(...conditions) : undefined;
 
   const dataQuery = db
     .select({
@@ -233,7 +254,7 @@ export async function findAllCandidates(queryParams = {}) {
       query,
       searchFields: [candidates.name, candidates.passportNumber],
       where,
-      orderBy: candidates.createdAt,
+      orderBy: sql`${candidates.createdAt}, ${candidates.id}`,
       page,
       pageSize,
     }
@@ -299,4 +320,66 @@ export async function updateCandidate(id, data) {
   }
 
   return candidate;
+}
+
+// ---------------------------------------------------------------------------
+// Sets one status field on many candidates in a single transaction. Mirrors
+// updateCandidate: the same notification rules fire, just batched.
+// ---------------------------------------------------------------------------
+
+export async function bulkUpdateStatus(ids, field, value) {
+  const rule = STATUS_FIELD_RULES[field];
+  const statusColumn = candidates[field];
+  const created = [];
+
+  const updatedCount = await db.transaction(async (tx) => {
+    const before = await tx
+      .select({ id: candidates.id, name: candidates.name, value: statusColumn })
+      .from(candidates)
+      .where(inArray(candidates.id, ids))
+      .for("update");
+
+    if (!before.length) return 0;
+
+    const updated = await tx
+      .update(candidates)
+      .set({
+        [field]: value,
+        ...(field === "interviewStatus" ? { isSelected: value === "Selected" } : {}),
+        updatedAt: new Date(),
+      })
+      .where(inArray(candidates.id, ids))
+      .returning({ id: candidates.id });
+
+    const pending = [];
+    if (rule) {
+      for (const row of before) {
+        if (row.value === value) continue;
+        for (const role of rule.roles) {
+          pending.push({
+            role,
+            type: `candidate.${field}_changed`,
+            title: `${row.name}: ${rule.label} changed from ${row.value ?? "—"} to ${value ?? "—"}`,
+            data: { candidateName: row.name, candidateId: row.id, field, from: row.value, to: value },
+          });
+        }
+      }
+    }
+
+    if (pending.length) {
+      created.push(...(await tx.insert(notifications).values(pending).returning()));
+    }
+
+    return updated.length;
+  });
+
+  for (const n of created) {
+    try {
+      publishToRole(n.role, n);
+    } catch (err) {
+      console.error("Failed to publish notification", n.id, err);
+    }
+  }
+
+  return { updated: updatedCount, notified: created.length };
 }

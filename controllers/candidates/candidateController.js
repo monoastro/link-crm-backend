@@ -7,9 +7,11 @@ import {
   deleteCandidate,
   findAllCandidates,
   updateCandidate,
+  bulkUpdateStatus,
   syncOtherDocuments,
 } from "./candidateQueries.js";
 import { createCandidateSchema, updateCandidateSchema } from "./candidateValidator.js";
+import { STATUS_COLUMNS } from "./candidateStatusRules.js";
 import { comparator } from "#/utils/patcher.js";
 import { emptyObject } from "#/utils/objectutils.js";
 import { parseBody } from "#/utils/parse.js";
@@ -50,6 +52,11 @@ function normalizeToArray(value) {
 
 export async function createCandidateController(req, res) {
   const data = parseBody(createCandidateSchema, req.body);
+  if (data.interviewStatus) {
+    data.isSelected = data.interviewStatus === "Selected";
+  } else if (data.isSelected !== undefined) {
+    data.interviewStatus = data.isSelected ? "Selected" : "Not selected";
+  }
   const documents = buildOtherDocumentsFromFiles(req.files);
 
   const candidate = await createCandidate({ ...data, documents });
@@ -66,6 +73,11 @@ export async function createCandidateController(req, res) {
 export async function updateCandidateController(req, res) {
   const { id } = req.params;
   const data = parseBody(updateCandidateSchema, req.body);
+  if (data.interviewStatus) {
+    data.isSelected = data.interviewStatus === "Selected";
+  } else if (data.isSelected !== undefined) {
+    data.interviewStatus = data.isSelected ? "Selected" : "Not selected";
+  }
   const canTouchDocuments = canEditDocuments(req.user?.role);
 
   if (emptyObject(data) && !canTouchDocuments) {
@@ -94,6 +106,52 @@ export async function updateCandidateController(req, res) {
     success: true,
     message: "Candidate updated successfully",
     candidate: updatedCandidate,
+  });
+}
+
+//===================================================================
+
+export async function bulkUpdateStatusController(req, res) {
+  const { ids, field, value } = req.body ?? {};
+  const cleanIds = Array.isArray(ids)
+    ? [...new Set(ids.filter((id) => typeof id === "string" && id))]
+    : [];
+
+  if (!cleanIds.length) {
+    throw new HttpError("Select at least one candidate", StatusCodes.BAD_REQUEST);
+  }
+  if (cleanIds.length > 1000) {
+    throw new HttpError("Update at most 1000 candidates at a time", StatusCodes.BAD_REQUEST);
+  }
+  if (field !== "isSelected" && !STATUS_COLUMNS.includes(field)) {
+    throw new HttpError("Invalid status field", StatusCodes.BAD_REQUEST);
+  }
+  if (field === "isSelected" && ![true, false, "true", "false"].includes(value)) {
+    throw new HttpError("Selection value must be true or false", StatusCodes.BAD_REQUEST);
+  }
+  if (field !== "isSelected" && (typeof value !== "string" || !value.trim())) {
+    throw new HttpError("Status value is required", StatusCodes.BAD_REQUEST);
+  }
+  const updateField = field === "isSelected" ? "interviewStatus" : field;
+  const updateValue =
+    field === "isSelected"
+      ? value === true || value === "true"
+        ? "Selected"
+        : "Not selected"
+      : value.trim();
+  if (
+    updateField === "interviewStatus" &&
+    !["Selected", "Not selected", "Pending"].includes(updateValue)
+  ) {
+    throw new HttpError("Invalid interview status", StatusCodes.BAD_REQUEST);
+  }
+
+  const result = await bulkUpdateStatus(cleanIds, updateField, updateValue);
+
+  res.status(StatusCodes.OK).json({
+    success: true,
+    message: `${result.updated} candidate${result.updated === 1 ? "" : "s"} updated`,
+    ...result,
   });
 }
 

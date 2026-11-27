@@ -2,6 +2,101 @@
 import { sql, eq, desc } from "drizzle-orm";
 import { db } from "#/config/db.js";
 import { candidates, companies, vacancies } from "#/schema/index.js";
+import {
+  isActive,
+  isDatabank,
+  isFlown,
+  isPendingInterview,
+  dofeBuckets,
+  labourBuckets,
+  visaBuckets,
+  mofaBuckets,
+  qvcBuckets,
+  molBuckets,
+} from "#/utils/candidatePipeline.js";
+
+// ---------------------------------------------------------------------------
+// Per-vacancy pipeline counts. Aggregated in Postgres so the dashboard stays
+// correct for vacancies with thousands of candidates.
+// ---------------------------------------------------------------------------
+export async function getVacancyPipeline(vacancyId) {
+  const [row] = await db
+    .select({
+      active: sql`count(*) filter (where ${isActive})::int`,
+      pending: sql`count(*) filter (where ${isPendingInterview})::int`,
+      flown: sql`count(*) filter (where ${isFlown})::int`,
+      databank: sql`count(*) filter (where ${isDatabank})::int`,
+      dofeNotEntered: sql`count(*) filter (where ${isActive} and ${dofeBuckets["Not entered"]})::int`,
+      dofePending: sql`count(*) filter (where ${isActive} and ${dofeBuckets.Pending})::int`,
+      dofeEntered: sql`count(*) filter (where ${isActive} and ${dofeBuckets.Entered})::int`,
+      labourNotEntered: sql`count(*) filter (where ${isActive} and ${labourBuckets["Not entered"]})::int`,
+      labourPending: sql`count(*) filter (where ${isActive} and ${labourBuckets.Pending})::int`,
+      labourRejected: sql`count(*) filter (where ${isActive} and ${labourBuckets.Rejected})::int`,
+      labourApproved: sql`count(*) filter (where ${isActive} and ${labourBuckets.Approved})::int`,
+      visaNotApplied: sql`count(*) filter (where ${isActive} and ${visaBuckets["Not applied"]})::int`,
+      visaWaiting: sql`count(*) filter (where ${isActive} and ${visaBuckets.Waiting})::int`,
+      visaReceived: sql`count(*) filter (where ${isActive} and ${visaBuckets.Received})::int`,
+      visaRejected: sql`count(*) filter (where ${isActive} and ${visaBuckets.Rejected})::int`,
+      mofaNotEntered: sql`count(*) filter (where ${isActive} and ${mofaBuckets["Not entered"]})::int`,
+      mofaPending: sql`count(*) filter (where ${isActive} and ${mofaBuckets.Pending})::int`,
+      mofaAttested: sql`count(*) filter (where ${isActive} and ${mofaBuckets.Attested})::int`,
+      mofaRejected: sql`count(*) filter (where ${isActive} and ${mofaBuckets.Rejected})::int`,
+      qvcCleared: sql`count(*) filter (where ${isActive} and ${qvcBuckets.Cleared})::int`,
+      qvcPending: sql`count(*) filter (where ${isActive} and ${qvcBuckets.Pending})::int`,
+      qvcRevisit: sql`count(*) filter (where ${isActive} and ${qvcBuckets["Revisit Required"]})::int`,
+      qvcUnfit: sql`count(*) filter (where ${isActive} and ${qvcBuckets.Unfit})::int`,
+      molNotEntered: sql`count(*) filter (where ${isActive} and ${molBuckets["Not entered"]})::int`,
+      molPending: sql`count(*) filter (where ${isActive} and ${molBuckets.Pending})::int`,
+      molApproved: sql`count(*) filter (where ${isActive} and ${molBuckets.Approved})::int`,
+      molRejected: sql`count(*) filter (where ${isActive} and ${molBuckets.Rejected})::int`,
+    })
+    .from(candidates)
+    .where(sql`${candidates.appliedCategory}::text = ${vacancyId}::text`);
+
+  return {
+    active: row.active,
+    pending: row.pending,
+    flown: row.flown,
+    databank: row.databank,
+    stages: {
+      dofe: {
+        "Not entered": row.dofeNotEntered,
+        Pending: row.dofePending,
+        Entered: row.dofeEntered,
+      },
+      labour: {
+        "Not entered": row.labourNotEntered,
+        Pending: row.labourPending,
+        Rejected: row.labourRejected,
+        Approved: row.labourApproved,
+      },
+      visa: {
+        "Not applied": row.visaNotApplied,
+        Waiting: row.visaWaiting,
+        Received: row.visaReceived,
+        Rejected: row.visaRejected,
+      },
+      mofa: {
+        "Not entered": row.mofaNotEntered,
+        Pending: row.mofaPending,
+        Attested: row.mofaAttested,
+        Rejected: row.mofaRejected,
+      },
+      qvc: {
+        Cleared: row.qvcCleared,
+        Pending: row.qvcPending,
+        "Revisit Required": row.qvcRevisit,
+        Unfit: row.qvcUnfit,
+      },
+      mol: {
+        "Not entered": row.molNotEntered,
+        Pending: row.molPending,
+        Approved: row.molApproved,
+        Rejected: row.molRejected,
+      },
+    },
+  };
+}
 
 // ---------------------------------------------------------------------------
 // Headline numbers
@@ -10,7 +105,8 @@ export async function getOverview() {
   const [cand] = await db
     .select({
       totalCandidates: sql`count(*)::int`,
-      selectedCandidates: sql`count(*) filter (where ${candidates.isSelected} = true)::int`,
+      selectedCandidates: sql`count(*) filter (where ${candidates.interviewStatus} = 'Selected')::int`,
+      pendingCandidates: sql`count(*) filter (where ${candidates.interviewStatus} = 'Pending')::int`,
       deployedCandidates: sql`count(*) filter (where ${candidates.flightStatus} = 'Flown')::int`,
       unassignedCandidates: sql`count(*) filter (where ${candidates.appliedCategory} is null)::int`,
       visaExpiring30d: sql`count(*) filter (
@@ -43,7 +139,7 @@ export async function getVacancyRows() {
       companyId: companies.id,
       companyName: companies.name,
       applied: sql`count(${candidates.id})::int`,
-      selected: sql`count(${candidates.id}) filter (where ${candidates.isSelected} = true)::int`,
+      selected: sql`count(${candidates.id}) filter (where ${candidates.interviewStatus} = 'Selected')::int`,
     })
     .from(companies)
     .leftJoin(vacancies, eq(vacancies.companyId, companies.id))
