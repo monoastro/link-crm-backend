@@ -8,6 +8,7 @@ import {
   deleteCandidateController,
   getAllCandidatesController,
   getSingleCandidateController,
+  bulkUpdateStatusController,
 } from "#/controllers/candidates/candidateController.js";
 
 const router = Router();
@@ -15,6 +16,8 @@ const router = Router();
 router.route("/")
   .post(authenticateUser, uploadCandidateDocuments, createCandidateController)
   .get(authenticateUser, getAllCandidatesController);
+
+router.patch("/bulk/status", authenticateUser, bulkUpdateStatusController);
 
 router.route("/:id")
   .all(authenticateUser)
